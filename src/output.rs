@@ -53,8 +53,16 @@ pub fn print_projection_table(out: &ProjectionOutput, show_monthly: bool) {
         let level = filters.property_level.as_deref().unwrap_or("Default");
         println!("Criteria: Level={level} | Bedrooms={beds} | Types={types}");
     }
+    if let Some(pm_name) = &r.property_manager_name {
+        println!("Account: {pm_name}");
+    }
     if let Some(dr) = &r.date_range_request_type {
-        println!("Date Range: {dr}");
+        let sourced = r
+            .dates_sourced_from
+            .as_deref()
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
+        println!("Date Range: {dr}{sourced}");
     }
     println!();
 
@@ -67,6 +75,7 @@ pub fn print_projection_table(out: &ProjectionOutput, show_monthly: bool) {
         ("Guest Occupancy", r.guest_occupancy.as_ref()),
         ("Average Daily Rate (ADR)", r.average_daily_rate.as_ref()),
         ("Average Stay Revenue", r.average_stay_revenue.as_ref()),
+        ("Average Length of Stay", r.length_of_stay.as_ref()),
         ("Guest Nights", r.guest_nights.as_ref()),
         ("Booking Window", r.booking_window.as_ref()),
         ("Owner Nights", r.owner_nights.as_ref()),
@@ -139,7 +148,7 @@ fn print_monthly_table(r: &RentalProjectionReport) {
     println!("\nMonthly Breakdown:");
     let mut table = Table::new();
     table.load_preset(UTF8_FULL_CONDENSED);
-    table.set_header(vec!["Month", "Revenue", "Occupancy", "ADR", "Owner Nights"]);
+    table.set_header(vec!["Month", "Revenue", "Guest Nights", "ADR", "Owner Nights"]);
 
     for (i, label) in labels.iter().enumerate() {
         let rev = r
@@ -181,6 +190,7 @@ pub fn batch_row_from_projection(out: ProjectionOutput, include_report: bool) ->
         guest_occupancy: r.guest_occupancy.as_ref().map(value_to_string),
         average_daily_rate: r.average_daily_rate.as_ref().map(value_to_string),
         average_stay_revenue: r.average_stay_revenue.as_ref().map(value_to_string),
+        length_of_stay: r.length_of_stay.as_ref().map(value_to_string),
         guest_nights: r.guest_nights.as_ref().map(value_to_string),
         booking_window: r.booking_window.as_ref().map(value_to_string),
         owner_nights: r.owner_nights.as_ref().map(value_to_string),
@@ -207,6 +217,7 @@ pub fn write_rows_csv<W: std::io::Write>(writer: W, rows: &[BatchRowResult]) -> 
         "guest_occupancy",
         "average_daily_rate",
         "average_stay_revenue",
+        "length_of_stay",
         "guest_nights",
         "booking_window",
         "owner_nights",
@@ -227,6 +238,7 @@ pub fn write_rows_csv<W: std::io::Write>(writer: W, rows: &[BatchRowResult]) -> 
             row.guest_occupancy.as_deref().unwrap_or(""),
             row.average_daily_rate.as_deref().unwrap_or(""),
             row.average_stay_revenue.as_deref().unwrap_or(""),
+            row.length_of_stay.as_deref().unwrap_or(""),
             row.guest_nights.as_deref().unwrap_or(""),
             row.booking_window.as_deref().unwrap_or(""),
             row.owner_nights.as_deref().unwrap_or(""),
@@ -272,7 +284,10 @@ pub fn print_lookups_table(
     config: &InitialRentalProjectionConfig,
     lookups: &LookupsResponse,
 ) {
-    if let Some(c) = config.default_coordinates {
+    if let Some(area) = &config.starting_area {
+        println!("Starting Area: {area}");
+    }
+    if let Some(c) = config.resolved_coordinates() {
         println!("Default Map Center: {:.6}, {:.6}\n", c.lat, c.lng);
     }
 
@@ -297,6 +312,16 @@ pub fn print_lookups_table(
             }
             println!("{t}\n");
         }
+        if !opts.property_levels.is_empty() {
+            println!("Property Performance Levels:");
+            let mut t = Table::new();
+            t.load_preset(UTF8_FULL_CONDENSED);
+            t.set_header(vec!["Name", "Value"]);
+            for o in &opts.property_levels {
+                t.add_row(vec![o.display_name(), value_to_string(&o.value)]);
+            }
+            println!("{t}\n");
+        }
     }
 
     if !config.date_range_request_options.is_empty() {
@@ -306,6 +331,21 @@ pub fn print_lookups_table(
         t.set_header(vec!["Name", "Value"]);
         for o in &config.date_range_request_options {
             t.add_row(vec![o.display_name(), value_to_string(&o.value)]);
+        }
+        println!("{t}\n");
+    }
+
+    if !lookups.markets_for_select.is_empty() {
+        println!("Subscribed Markets ({}):", lookups.markets_for_select.len());
+        let mut t = Table::new();
+        t.load_preset(UTF8_FULL_CONDENSED);
+        t.set_header(vec!["Title", "Level", "UUID"]);
+        for m in &lookups.markets_for_select {
+            t.add_row(vec![
+                m.title.as_deref().unwrap_or("—"),
+                m.level.as_deref().unwrap_or("—"),
+                m.uuid.as_deref().unwrap_or("—"),
+            ]);
         }
         println!("{t}");
     }

@@ -211,7 +211,8 @@ impl KeyDataClient {
     /// `GET /api/businessdevelopment/rentalprojection`
     pub async fn get_initial_config(&mut self) -> Result<InitialRentalProjectionConfig> {
         let v = self.send_get("/api/businessdevelopment/rentalprojection").await?;
-        Ok(serde_json::from_value(v)?)
+        let inner = unwrap_result_envelope(v)?;
+        Ok(serde_json::from_value(inner)?)
     }
 
     /// `GET /api/lookups/?filterByPropertyAndAreaSlicers=false`
@@ -240,7 +241,8 @@ impl KeyDataClient {
     ) -> Result<RentalProjectionReport> {
         let body = serde_json::to_value(req)?;
         let raw = self.post_rental_projection_raw(&body).await?;
-        let report: RentalProjectionReport = serde_json::from_value(raw)?;
+        let inner = unwrap_result_envelope(raw)?;
+        let report: RentalProjectionReport = serde_json::from_value(inner)?;
         check_report_result(&report)?;
         Ok(report)
     }
@@ -254,8 +256,13 @@ impl KeyDataClient {
         coords: Coordinates,
         filters: &ProjectionFilters,
     ) -> Result<RentalProjectionReport> {
-        let (resolved_bedrooms, resolved_property_types) =
-            self.resolve_filter_values(&filters.bedrooms, &filters.property_types).await?;
+        let (resolved_bedrooms, resolved_property_types, resolved_level) = self
+            .resolve_filter_values(
+                &filters.bedrooms,
+                &filters.property_types,
+                &filters.property_level,
+            )
+            .await?;
 
         let explicit_area = filters.radius_meters.map(|radius| AreaFilter::Circle {
             center: coords,
@@ -274,7 +281,7 @@ impl KeyDataClient {
                 address: formatted_address.to_string(),
                 bedrooms: resolved_bedrooms,
                 property_types: resolved_property_types,
-                property_level: filters.property_level.clone(),
+                property_level: resolved_level.clone(),
                 initial_query: true,
                 area: explicit_area,
                 market_uuid: filters.market_uuid.clone(),
@@ -298,7 +305,7 @@ impl KeyDataClient {
                 address: formatted_address.to_string(),
                 bedrooms: resolved_bedrooms,
                 property_types: resolved_property_types,
-                property_level: filters.property_level.clone(),
+                property_level: resolved_level.clone(),
                 initial_query: false,
                 area: explicit_area,
                 market_uuid: filters.market_uuid.clone(),
@@ -319,7 +326,7 @@ impl KeyDataClient {
             address: formatted_address.to_string(),
             bedrooms: Vec::new(),
             property_types: Vec::new(),
-            property_level: filters.property_level.clone(),
+            property_level: resolved_level.clone(),
             initial_query: true,
             area: None,
             market_uuid: None,
@@ -349,7 +356,7 @@ impl KeyDataClient {
             address: formatted_address.to_string(),
             bedrooms: resolved_bedrooms,
             property_types: resolved_property_types,
-            property_level: filters.property_level.clone(),
+            property_level: resolved_level.clone(),
             initial_query: false,
             area: default_polygon,
             market_uuid: seed_report.market_uuid.clone(),
@@ -370,12 +377,14 @@ impl KeyDataClient {
         &mut self,
         bedrooms_in: &[String],
         property_types_in: &[String],
-    ) -> Result<(Vec<Value>, Vec<Value>)> {
-        if bedrooms_in.is_empty() && property_types_in.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+        level_in: &str,
+    ) -> Result<(Vec<Value>, Vec<Value>, String)> {
+        let level_needs_lookup = !matches!(level_in, "Exceptional" | "Premium" | "Standard");
+        if bedrooms_in.is_empty() && property_types_in.is_empty() && !level_needs_lookup {
+            return Ok((Vec::new(), Vec::new(), level_in.to_string()));
         }
 
-        // Best-effort lookup resolution so users can pass either IDs or display names like "House" / "3".
+        // Best-effort lookup resolution so users can pass either IDs or display names like "House" / "Top Performer" / "3".
         let lookups = self.get_lookups().await.ok();
         let filter_opts = lookups.as_ref().and_then(|l| l.filter_options.as_ref());
 
@@ -403,7 +412,15 @@ impl KeyDataClient {
             })
             .collect();
 
-        Ok((bedrooms, property_types))
+        let level = if let Some(opts) = filter_opts
+            && let Some(v) = match_named_option(&opts.property_levels, level_in)
+        {
+            value_to_string(&v)
+        } else {
+            level_in.to_string()
+        };
+
+        Ok((bedrooms, property_types, level))
     }
 
     /// `GET /api/businessdevelopment/rentalprojectionlogs?...`
@@ -469,6 +486,24 @@ fn parse_cli_scalar(raw: &str) -> Value {
     } else {
         Value::String(trimmed.to_string())
     }
+}
+
+fn unwrap_result_envelope(raw: Value) -> Result<Value> {
+    if raw.get("succeeded").and_then(Value::as_bool) == Some(false) {
+        let msg = raw
+            .get("error")
+            .or_else(|| raw.get("generalResponseMessage"))
+            .filter(|v| !v.is_null())
+            .map(value_to_string)
+            .unwrap_or_else(|| "Key Data API returned succeeded=false".into());
+        return Err(KeyDataError::Other(msg));
+    }
+    if let Some(inner) = raw.get("result")
+        && inner.is_object()
+    {
+        return Ok(inner.clone());
+    }
+    Ok(raw)
 }
 
 fn check_report_result(report: &RentalProjectionReport) -> Result<()> {

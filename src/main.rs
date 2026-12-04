@@ -136,9 +136,9 @@ async fn handle_auth(cli: &Cli, action: &AuthCommands, session_path: &PathBuf) -
             }
 
             let valid = auth::validate_pm_token(&pm_base, &token).await?;
-            if !valid.success {
+            if !valid {
                 return Err(KeyDataError::AuthFailed(
-                    "token rejected by /api/account/embedvalidatetoken".into(),
+                    "token rejected by pm-api.keydatadashboard.com".into(),
                 ));
             }
 
@@ -163,7 +163,7 @@ async fn handle_auth(cli: &Cli, action: &AuthCommands, session_path: &PathBuf) -
 
             if let Some(tok) = session.pm_token.as_deref() {
                 match auth::validate_pm_token(&pm_base, tok).await {
-                    Ok(v) if v.success => token_valid = true,
+                    Ok(true) => token_valid = true,
                     _ => {
                         if let Ok(fresh) = auth::refresh_pm_token(&session).await {
                             session.pm_token = Some(fresh);
@@ -507,6 +507,7 @@ async fn handle_batch(cli: &Cli, args: &BatchArgs, session_path: &PathBuf) -> Re
                 guest_occupancy: None,
                 average_daily_rate: None,
                 average_stay_revenue: None,
+                length_of_stay: None,
                 guest_nights: None,
                 booking_window: None,
                 owner_nights: None,
@@ -617,7 +618,8 @@ async fn handle_logs(cli: &Cli, action: &LogsCommands, session_path: &PathBuf) -
                 })?;
 
             let raw = client.post_rental_projection_raw(&orig).await?;
-            let report: RentalProjectionReport = serde_json::from_value(raw.clone())?;
+            let inner = raw.get("result").filter(|v| v.is_object()).cloned().unwrap_or_else(|| raw.clone());
+            let report: RentalProjectionReport = serde_json::from_value(inner)?;
 
             let addr = report
                 .address

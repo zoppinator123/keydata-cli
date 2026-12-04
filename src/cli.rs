@@ -139,7 +139,7 @@ pub struct ProjectArgs {
     #[arg(long, value_delimiter = ',')]
     pub property_type: Vec<String>,
 
-    /// Property tier/level (e.g. Premium, Midscale, Economy)
+    /// Property performance tier (Exceptional = Top Performer, Premium = Average Performer, Standard = Low Performer)
     #[arg(long, default_value = "Premium")]
     pub level: String,
 
@@ -155,7 +155,7 @@ pub struct ProjectArgs {
     #[arg(long)]
     pub market: Option<String>,
 
-    /// Date range option (e.g. Last12Months, CustomDate; see `keydata lookups`)
+    /// Date range option (OneYearBack, TwoYearsBack, ThreeYearsBack, CustomDate; see `keydata lookups`)
     #[arg(long)]
     pub date_range: Option<String>,
 

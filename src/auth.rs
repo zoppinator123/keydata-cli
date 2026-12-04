@@ -99,12 +99,6 @@ struct NextAuthUser {
 }
 
 #[derive(Debug, Deserialize)]
-struct GraphQlEnvelope<T> {
-    data: Option<T>,
-    errors: Option<Vec<GraphQlErrorItem>>,
-}
-
-#[derive(Debug, Deserialize)]
 struct GraphQlErrorItem {
     message: String,
 }
@@ -220,6 +214,10 @@ async fn fetch_nextauth_session(
     Ok(session)
 }
 
+/// Calls `POST /api/graphql`.
+/// Note: Key Data's Next.js GraphQL proxy unwraps `data` and returns the operation fields at
+/// top level (`{"startToolEmbedProcess": ...}`), while standard GraphQL wraps them in `{"data": ...}`.
+/// We support both shapes seamlessly.
 async fn post_graphql<T: for<'de> Deserialize<'de>>(
     client: &reqwest::Client,
     app_base: &str,
@@ -248,8 +246,9 @@ async fn post_graphql<T: for<'de> Deserialize<'de>>(
         });
     }
 
-    let env: GraphQlEnvelope<T> = serde_json::from_str(&text)?;
-    if let Some(errors) = env.errors
+    let raw: Value = serde_json::from_str(&text)?;
+    if let Some(err_arr) = raw.get("errors")
+        && let Ok(errors) = serde_json::from_value::<Vec<GraphQlErrorItem>>(err_arr.clone())
         && !errors.is_empty()
     {
         let msg = errors
@@ -263,8 +262,12 @@ async fn post_graphql<T: for<'de> Deserialize<'de>>(
         return Err(KeyDataError::GraphQl(msg));
     }
 
-    env.data
-        .ok_or_else(|| KeyDataError::GraphQl("empty GraphQL data response".into()))
+    let payload = match raw.get("data") {
+        Some(data) if !data.is_null() => data.clone(),
+        _ => raw,
+    };
+
+    Ok(serde_json::from_value(payload)?)
 }
 
 /// Extract the `?token=...` query parameter from a `startToolEmbedProcess` redirect URL.
@@ -282,18 +285,27 @@ pub fn extract_embed_token(redirect_url: &str) -> Result<String> {
         })
 }
 
-/// Validate a PM API Bearer token against `GET /api/account/embedvalidatetoken`.
-pub async fn validate_pm_token(pm_api_base: &str, token: &str) -> Result<EmbedValidateResponse> {
+/// Exchange a short-lived `merlin-embed` start token for a full PM API Bearer JWT via
+/// `GET /api/merlinembed/start`, or validate an `/embedimpersonate` token via
+/// `GET /api/account/embedvalidatetoken`.
+pub async fn exchange_embed_redirect(pm_api_base: &str, redirect_url: &str) -> Result<String> {
+    let start_token = extract_embed_token(redirect_url)?;
+    let parsed = Url::parse(redirect_url)?;
+    let endpoint = if parsed.path().contains("merlin-embed") {
+        "/api/merlinembed/start"
+    } else if parsed.path().contains("embedimpersonate") {
+        "/api/account/embedvalidatetoken"
+    } else {
+        "/api/account/validatetoken"
+    };
+
     let client = reqwest::Client::builder()
         .user_agent("keydata-cli/0.1.0")
         .build()?;
-    let url = format!(
-        "{}/api/account/embedvalidatetoken",
-        trim_trailing_slash(pm_api_base)
-    );
+    let url = format!("{}{}", trim_trailing_slash(pm_api_base), endpoint);
     let resp = client
         .get(&url)
-        .header("Authorization", format!("Bearer {token}"))
+        .header("Authorization", format!("Bearer {start_token}"))
         .header("Content-Type", "application/json")
         .send()
         .await?;
@@ -310,12 +322,45 @@ pub async fn validate_pm_token(pm_api_base: &str, token: &str) -> Result<EmbedVa
     }
 
     let body: EmbedValidateResponse = resp.json().await?;
-    Ok(body)
+    if !body.success {
+        return Err(KeyDataError::AuthFailed(format!(
+            "embed token exchange at {endpoint} returned success=false"
+        )));
+    }
+
+    Ok(body
+        .token
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(start_token))
+}
+
+/// Verify an existing PM API Bearer token by checking `GET /api/businessdevelopment/rentalprojection`.
+pub async fn validate_pm_token(pm_api_base: &str, token: &str) -> Result<bool> {
+    let client = reqwest::Client::builder()
+        .user_agent("keydata-cli/0.1.0")
+        .build()?;
+    let url = format!(
+        "{}/api/businessdevelopment/rentalprojection",
+        trim_trailing_slash(pm_api_base)
+    );
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send()
+        .await?;
+
+    let status = resp.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Ok(false);
+    }
+    Ok(status.is_success())
 }
 
 async fn mint_rental_projections_token(
     client: &reqwest::Client,
     app_base: &str,
+    pm_base: &str,
 ) -> Result<String> {
     let data: StartToolEmbedData = post_graphql(
         client,
@@ -349,7 +394,7 @@ async fn mint_rental_projections_token(
         KeyDataError::AuthFailed("startToolEmbedProcess succeeded without redirectUrl".into())
     })?;
 
-    extract_embed_token(&redirect_url)
+    exchange_embed_redirect(pm_base, &redirect_url).await
 }
 
 fn prompt_line(prompt: &str) -> Result<String> {
@@ -546,16 +591,8 @@ pub async fn login(opts: LoginOptions) -> Result<StoredSession> {
         .await?;
     }
 
-    // Step 4: Mint PM Tools Rental Projections embed JWT
-    let pm_token = mint_rental_projections_token(&client, app_base).await?;
-
-    // Step 5: Validate token against pm-api
-    let valid = validate_pm_token(pm_base, &pm_token).await?;
-    if !valid.success {
-        return Err(KeyDataError::AuthFailed(
-            "embed token validation against pm-api returned success=false".into(),
-        ));
-    }
+    // Step 4: Mint & exchange PM Tools Rental Projections JWT
+    let pm_token = mint_rental_projections_token(&client, app_base, pm_base).await?;
 
     // Capture NextAuth cookies so we can mint fresh PM tokens later without re-entering credentials
     let app_url = Url::parse(app_base)?;
@@ -597,12 +634,7 @@ pub async fn refresh_pm_token(session: &StoredSession) -> Result<String> {
     }
 
     let client = build_http_client(jar)?;
-    let pm_token = mint_rental_projections_token(&client, app_base).await?;
-    let valid = validate_pm_token(pm_base, &pm_token).await?;
-    if !valid.success {
-        return Err(KeyDataError::SessionExpired);
-    }
-    Ok(pm_token)
+    mint_rental_projections_token(&client, app_base, pm_base).await
 }
 
 #[cfg(test)]
@@ -614,14 +646,14 @@ mod tests {
     #[test]
     fn parses_embed_token_from_redirect_url() {
         let token = extract_embed_token(
-            "https://pm.keydatadashboard.com/embedimpersonate?token=eyJhbGciOiJIUzI1NiJ9.abc.def",
+            "https://pm.keydatadashboard.com/merlin-embed/?token=eyJhbGciOiJIUzI1NiJ9.abc.def",
         )
         .unwrap();
         assert_eq!(token, "eyJhbGciOiJIUzI1NiJ9.abc.def");
     }
 
     #[tokio::test]
-    async fn full_login_and_embed_exchange_succeeds() {
+    async fn full_login_and_merlin_embed_exchange_succeeds() {
         let app_server = MockServer::start().await;
         let pm_server = MockServer::start().await;
 
@@ -647,33 +679,33 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path("/api/auth/session"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "user": { "email": "jack@example.com" } })),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "user": { "postAuthenticationMode": "LoadPortal" }
+            })))
             .mount(&app_server)
             .await;
 
+        // Mirrors real app.keydatadashboard.com/api/graphql (unwrapped data)
         Mock::given(method("POST"))
             .and(path("/api/graphql"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "data": {
-                    "startToolEmbedProcess": {
-                        "success": true,
-                        "redirectUrl": "https://pm.keydatadashboard.com/embedimpersonate?token=pm_jwt_999",
-                        "messages": []
-                    }
+                "startToolEmbedProcess": {
+                    "success": true,
+                    "redirectUrl": "https://pm.keydatadashboard.com/merlin-embed/?token=start_jwt_111",
+                    "messages": []
                 }
             })))
             .mount(&app_server)
             .await;
 
         Mock::given(method("GET"))
-            .and(path("/api/account/embedvalidatetoken"))
-            .and(header("authorization", "Bearer pm_jwt_999"))
+            .and(path("/api/merlinembed/start"))
+            .and(header("authorization", "Bearer start_jwt_111"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "success": true,
-                "defaultViewName": "business-development-rental-projections"
+                "token": "pm_jwt_999",
+                "expiration": "2026-12-11T22:00:00Z",
+                "requestedTool": "RENTALPROJECTIONS"
             })))
             .mount(&pm_server)
             .await;

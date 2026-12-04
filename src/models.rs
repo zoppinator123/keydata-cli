@@ -58,14 +58,20 @@ pub struct RentalProjectionRequest {
     pub name: Option<String>,
 }
 
-/// Response from `POST /api/businessdevelopment/rentalprojection`
+/// Response from `POST /api/businessdevelopment/rentalprojection` (unwrapped from `result`)
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RentalProjectionReport {
     #[serde(default)]
     pub result_type: Option<String>,
     #[serde(default)]
+    pub property_manager_name: Option<String>,
+    #[serde(default)]
     pub address: Option<String>,
+    #[serde(default)]
+    pub report_date: Option<String>,
+    #[serde(default)]
+    pub dates_sourced_from: Option<String>,
     #[serde(default, rename = "marketUUID")]
     pub market_uuid: Option<String>,
     #[serde(default)]
@@ -86,6 +92,8 @@ pub struct RentalProjectionReport {
     pub average_daily_rate: Option<Value>,
     #[serde(default)]
     pub average_stay_revenue: Option<Value>,
+    #[serde(default)]
+    pub length_of_stay: Option<Value>,
     #[serde(default)]
     pub booking_window: Option<Value>,
     #[serde(default)]
@@ -109,6 +117,8 @@ pub struct RentalProjectionReport {
     #[serde(default)]
     pub histogram: Option<Value>,
     #[serde(default)]
+    pub histogram_calculation: Option<Value>,
+    #[serde(default)]
     pub selected_histogram_bucket: Option<Value>,
 
     // Monthly time series
@@ -120,6 +130,10 @@ pub struct RentalProjectionReport {
     pub average_daily_rate_time_series: Option<TimeSeries>,
     #[serde(default)]
     pub owner_nights_time_series: Option<TimeSeries>,
+    #[serde(default)]
+    pub days_booked_in_advance_time_series: Option<TimeSeries>,
+    #[serde(default)]
+    pub average_length_of_stay_time_series: Option<TimeSeries>,
 
     // Errors / notices
     #[serde(default)]
@@ -186,23 +200,47 @@ pub struct TimeSeriesDataset {
     #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
     pub data: Vec<Option<f64>>,
 }
 
-/// Response from `GET /api/businessdevelopment/rentalprojection`
+/// Response from `GET /api/businessdevelopment/rentalprojection` (unwrapped from `result`)
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct InitialRentalProjectionConfig {
     #[serde(default)]
+    pub starting_area: Option<String>,
+    #[serde(default)]
+    pub default_latitude: Option<f64>,
+    #[serde(default)]
+    pub default_longitude: Option<f64>,
+    #[serde(default)]
     pub default_coordinates: Option<Coordinates>,
+    #[serde(default)]
+    pub default_date_range_request_type: Option<String>,
     #[serde(default)]
     pub date_range_request_options: Vec<NamedOption>,
     #[serde(default)]
     pub month_options: Vec<NamedOption>,
     #[serde(default)]
     pub year_options: Vec<NamedOption>,
+    #[serde(default)]
+    pub allow_log_debugging: Option<bool>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
+}
+
+impl InitialRentalProjectionConfig {
+    pub fn resolved_coordinates(&self) -> Option<Coordinates> {
+        if let Some(c) = self.default_coordinates {
+            return Some(c);
+        }
+        match (self.default_latitude, self.default_longitude) {
+            (Some(lat), Some(lng)) => Some(Coordinates { lat, lng }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -226,12 +264,27 @@ impl NamedOption {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSelectItem {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub area_id: Option<u64>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+}
+
 /// Response from `GET /api/lookups/?filterByPropertyAndAreaSlicers=false`
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LookupsResponse {
     #[serde(default)]
     pub filter_options: Option<LookupFilterOptions>,
+    #[serde(default)]
+    pub markets_for_select: Vec<MarketSelectItem>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
 }
@@ -243,6 +296,8 @@ pub struct LookupFilterOptions {
     pub bedrooms: Vec<NamedOption>,
     #[serde(default)]
     pub property_types: Vec<NamedOption>,
+    #[serde(default)]
+    pub property_levels: Vec<NamedOption>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
 }
@@ -328,6 +383,12 @@ pub struct RentalProjectionLogDetailEnvelope {
 pub struct EmbedValidateResponse {
     #[serde(default)]
     pub success: bool,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub expiration: Option<String>,
+    #[serde(default, rename = "requestedTool")]
+    pub requested_tool: Option<String>,
     #[serde(default, rename = "defaultViewName")]
     pub default_view_name: Option<String>,
     #[serde(flatten)]
@@ -363,6 +424,7 @@ pub struct BatchRowResult {
     pub guest_occupancy: Option<String>,
     pub average_daily_rate: Option<String>,
     pub average_stay_revenue: Option<String>,
+    pub length_of_stay: Option<String>,
     pub guest_nights: Option<String>,
     pub booking_window: Option<String>,
     pub owner_nights: Option<String>,
