@@ -13,6 +13,31 @@ Session tokens are stored locally at your platform config directory (`~/Library/
 
 ## Build & Install
 
+### Linux (x86_64 & arm64 — static musl binary, no Rust required)
+
+If `gh` is logged in on the Linux machine (or `GITHUB_TOKEN` / `GH_TOKEN` is set):
+
+```bash
+gh api repos/zoppinator123/keydata-cli/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
+```
+
+Or download directly with `gh`:
+
+```bash
+# x86_64 (Intel/AMD Linux)
+gh release download --repo zoppinator123/keydata-cli -p keydata-linux-x86_64.tar.gz -O - | tar -xz -C ~/.local/bin
+# aarch64 (ARM64 Linux)
+gh release download --repo zoppinator123/keydata-cli -p keydata-linux-aarch64.tar.gz -O - | tar -xz -C ~/.local/bin
+```
+
+Or build from source on Linux/macOS (requires Rust):
+
+```bash
+cargo install --git https://github.com/zoppinator123/keydata-cli.git
+```
+
+### Local Build
+
 ```bash
 cargo build --release
 # Optional: install `keydata` onto your PATH (~/.cargo/bin/keydata)
