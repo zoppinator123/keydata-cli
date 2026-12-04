@@ -49,9 +49,16 @@ elif [ -n "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ]; then
     "https://api.github.com/repos/$REPO/releases/assets/$ASSET_ID" \
     -o "$TMPDIR/$ASSET"
 else
-  echo "Downloading from private repo requires either 'gh auth login' or GITHUB_TOKEN/GH_TOKEN." >&2
-  echo "Or build from source: cargo install --git https://github.com/$REPO.git" >&2
-  exit 1
+  if [ "$VERSION" = "latest" ]; then
+    DOWNLOAD_URL="https://github.com/$REPO/releases/latest/download/$ASSET"
+  else
+    DOWNLOAD_URL="https://github.com/$REPO/releases/download/$VERSION/$ASSET"
+  fi
+  if ! curl -fsSL "$DOWNLOAD_URL" -o "$TMPDIR/$ASSET"; then
+    echo "Public download failed. If $REPO is private, authenticate with 'gh auth login' or set GITHUB_TOKEN/GH_TOKEN." >&2
+    echo "Or build from source: cargo install --git https://github.com/$REPO.git" >&2
+    exit 1
+  fi
 fi
 
 mkdir -p "$INSTALL_DIR"

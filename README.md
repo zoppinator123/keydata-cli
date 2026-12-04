@@ -15,7 +15,13 @@ Session tokens are stored locally at your platform config directory (`~/Library/
 
 ### Linux (x86_64 & arm64 — static musl binary, no Rust required)
 
-If `gh` is logged in on the Linux machine (or `GITHUB_TOKEN` / `GH_TOKEN` is set):
+Public repo one-liner:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zoppinator123/keydata-cli/main/install.sh | bash
+```
+
+If the repo is private (`gh` logged in or `GITHUB_TOKEN` / `GH_TOKEN` set):
 
 ```bash
 gh api repos/zoppinator123/keydata-cli/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
